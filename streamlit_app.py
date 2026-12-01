@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from ung_forecast.context_data import combine_context_sources, fetch_cftc_positioning, fetch_eia_storage
+from ung_forecast.context_data import combine_context_sources, fetch_cftc_positioning, fetch_eia_henry_hub_spot, fetch_eia_storage
 from ung_forecast.feed_status import describe_context_feed, describe_price_feed, unavailable_feed
 from ung_forecast.features import FORECAST_FEATURE_GROUPS
 from ung_forecast.ledger import ForecastLedger
@@ -75,6 +75,11 @@ def cached_context():
     return results, statuses
 
 
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_henry_hub():
+    return fetch_eia_henry_hub_spot()
+
+
 def latest_vintage(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not rows:
         return []
@@ -126,6 +131,15 @@ def run_scan(ledger: ForecastLedger) -> None:
         feeds = [describe_price_feed("Alpaca UNG daily SIP", fetched, "Daily range model input")]
         context_frames, context_status = cached_context()
         contexts = [context_frames[key] for key in ("eia_storage", "cftc_positioning") if key in context_frames]
+        henry_hub = cached_henry_hub()
+        feeds.append({"source": "EIA Henry Hub spot", "status": "AVAILABLE",
+            "latest_observation": henry_hub.observation_date.isoformat(),
+            "latest_value": f"${henry_hub.spot_usd_per_mmbtu:.2f}/MMBtu",
+            "available_at": henry_hub.published_date.isoformat(),
+            "retrieved_at": henry_hub.retrieved_at.isoformat(), "rows": henry_hub.rows,
+            "role": "Henry Hub price context used by forecast features",
+            "source_url": henry_hub.source_url,
+            "note": "EIA daily Henry Hub history is aligned into the ML feature frame."})
         specs = (
             ("eia_storage", "EIA storage", fetch_eia_storage, ("storage_bcf",), "https://www.eia.gov/dnav/ng/NG_STOR_WKLY_S1_W.htm", "Older workbook rows do not preserve every release vintage."),
             ("cftc_positioning", "CFTC natural-gas positioning", fetch_cftc_positioning, ("managed_money_net_pct_oi", "producer_merchant_net_pct_oi"), "https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm", "Release timing is estimated for holiday weeks."),
@@ -149,7 +163,7 @@ def run_scan(ledger: ForecastLedger) -> None:
             snapshot["retrieved_at"] = intraday.snapshot.retrieved_at.isoformat()
             ledger.append_outside_rth_feature(snapshot)
             outside_slot, outside_status = snapshot["snapshot_slot"], "AVAILABLE"
-            prefix = "mid" if outside_slot == "mid" else "1h"
+            prefix = "latest" if outside_slot == "latest" else ("mid" if outside_slot == "mid" else "1h")
             feeds.append({"source":"Alpaca UNG 1-minute SIP extended session", "status":outside_status,
                 "latest_observation":snapshot["target_session"],
                 "latest_value":f"{money(snapshot[f'ung_premarket_{prefix}_last_price'])} · return {float(snapshot[f'ung_premarket_{prefix}_return']):+.3%}",
@@ -159,7 +173,8 @@ def run_scan(ledger: ForecastLedger) -> None:
         except Exception as exc:
             outside_status = f"UNAVAILABLE: {type(exc).__name__}"
             feeds.append(unavailable_feed("Alpaca UNG 1-minute SIP extended session", f"Snapshot unavailable ({type(exc).__name__}); scheduled fetches run at 7:02 and 8:47 a.m. ET."))
-        generated = generate_rolling_forecasts(fetched.frame, context=combine_context_sources(contexts),
+        generated = generate_rolling_forecasts(fetched.frame, henry_hub=henry_hub.history,
+            context=combine_context_sources(contexts),
             outside_rth=outside_rth_frame(ledger.outside_rth_features()), ledger=ledger)
         # Ledger maintenance is intentionally outside the interactive scan;
         # rewriting JSONL files here makes every refresh unnecessarily slow.

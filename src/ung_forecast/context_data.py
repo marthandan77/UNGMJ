@@ -30,6 +30,7 @@ class HenryHubSpotSnapshot:
     rows: int
     source_url: str
     content_sha256: str
+    history: pd.Series
 
 
 def _download_json(url: str) -> dict[str, Any]:
@@ -154,6 +155,7 @@ def fetch_eia_henry_hub_spot() -> HenryHubSpotSnapshot:
         if isinstance(exc, DataValidationError):
             raise
         raise DataValidationError(f"EIA Henry Hub workbook invalid: {type(exc).__name__}: {exc}") from exc
+    history = frame.set_index("observation_date")["spot_usd_per_mmbtu"].sort_index()
     return HenryHubSpotSnapshot(
         observation_date=observation_date,
         spot_usd_per_mmbtu=value,
@@ -162,6 +164,7 @@ def fetch_eia_henry_hub_spot() -> HenryHubSpotSnapshot:
         rows=len(frame),
         source_url=url,
         content_sha256=hashlib.sha256(raw).hexdigest(),
+        history=history,
     )
 
 

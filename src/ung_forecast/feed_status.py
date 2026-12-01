@@ -83,9 +83,9 @@ def describe_henry_hub_feed(snapshot: HenryHubSpotSnapshot) -> dict[str, Any]:
         "available_at": f"EIA workbook release date: {snapshot.published_date.isoformat()} (date only)",
         "retrieved_at": _utc_iso(snapshot.retrieved_at),
         "rows": snapshot.rows,
-        "role": "Reference only; excluded from forecast features",
+        "role": "Henry Hub price context used by forecast features",
         "source_url": snapshot.source_url,
-        "note": "Workbook lacks per-observation publication timestamps; historical point-in-time use is not validated.",
+        "note": "Historical observations are aligned by EIA release date; the workbook does not provide exact per-row publication timestamps.",
     }
 
 

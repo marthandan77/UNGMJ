@@ -11,6 +11,7 @@ from ung_forecast.outside_rth import build_current_outside_rth_snapshot, outside
 from ung_forecast.context_data import (
     combine_context_sources,
     fetch_cftc_positioning,
+    fetch_eia_henry_hub_spot,
     fetch_eia_storage,
 )
 from ung_forecast.feed_status import (
@@ -39,6 +40,7 @@ def main() -> None:
         describe_price_feed("Alpaca UNG daily SIP", fetched, "Primary UNG OHLCV"),
     ]
     context = []
+    henry_hub_snapshot = fetch_eia_henry_hub_spot()
     context_status = {}
     feed_specs = (
         (
@@ -112,7 +114,8 @@ def main() -> None:
     # Score completed target sessions before training this run's adaptive layer.
     scored = ledger.score_matured(fetched.frame)
     rows = generate_rolling_forecasts(
-        fetched.frame, context=features_context, outside_rth=outside_features, ledger=ledger,
+        fetched.frame, henry_hub=henry_hub_snapshot.history,
+        context=features_context, outside_rth=outside_features, ledger=ledger,
     )
     purge = ledger.purge()
     report = {
