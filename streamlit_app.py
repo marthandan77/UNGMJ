@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from ung_forecast.context_data import combine_context_sources, fetch_cftc_positioning, fetch_eia_henry_hub_spot, fetch_eia_storage
+from ung_forecast.context_data import combine_context_sources, fetch_cftc_positioning, fetch_eia_henry_hub_spot, fetch_eia_nymex_futures, fetch_eia_storage
 from ung_forecast.feed_status import describe_context_feed, describe_price_feed, unavailable_feed
 from ung_forecast.features import FORECAST_FEATURE_GROUPS
 from ung_forecast.ledger import ForecastLedger
@@ -80,6 +80,11 @@ def cached_henry_hub():
     return fetch_eia_henry_hub_spot()
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def cached_nymex_futures():
+    return fetch_eia_nymex_futures()
+
+
 def latest_vintage(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not rows:
         return []
@@ -132,6 +137,19 @@ def run_scan(ledger: ForecastLedger) -> None:
         context_frames, context_status = cached_context()
         contexts = [context_frames[key] for key in ("eia_storage", "cftc_positioning") if key in context_frames]
         henry_hub = cached_henry_hub()
+        try:
+            futures_context = cached_nymex_futures()
+            contexts.append(futures_context)
+            context_status["eia_nymex_futures"] = "AVAILABLE"
+            feeds.append({"source": "EIA NYMEX Henry Hub futures", "status": "AVAILABLE",
+                "latest_observation": futures_context.index[-1].date().isoformat(),
+                "latest_value": "Contracts 1–4 and curve spreads",
+                "available_at": futures_context["available_at"].max().isoformat(),
+                "rows": len(futures_context), "role": "Historical futures curve context",
+                "source_url": "https://www.eia.gov/opendata/browser/natural-gas/pri/fut",
+                "note": "Historical EIA futures data ends after April 5, 2024; missing later values remain missing."})
+        except Exception as futures_exc:
+            context_status["eia_nymex_futures"] = f"UNAVAILABLE: {type(futures_exc).__name__}"
         feeds.append({"source": "EIA Henry Hub spot", "status": "AVAILABLE",
             "latest_observation": henry_hub.observation_date.isoformat(),
             "latest_value": f"${henry_hub.spot_usd_per_mmbtu:.2f}/MMBtu",

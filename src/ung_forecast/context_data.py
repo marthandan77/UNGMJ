@@ -168,6 +168,40 @@ def fetch_eia_henry_hub_spot() -> HenryHubSpotSnapshot:
     )
 
 
+def fetch_eia_nymex_futures(api_key: str | None = None) -> pd.DataFrame:
+    """Fetch EIA historical Henry Hub/NYMEX contract series and curve spreads."""
+    key = api_key or os.getenv("EIA_API_KEY")
+    if not key:
+        raise DataValidationError("EIA_API_KEY is required for NYMEX futures history")
+    series = ["RNGC1", "RNGC2", "RNGC3", "RNGC4"]
+    params = [("api_key", key), ("frequency", "daily"), ("data[0]", "value"),
+              ("start", "1994-01-01"), ("sort[0][column]", "period"),
+              ("sort[0][direction]", "asc"), ("length", "5000")]
+    params.extend(("facets[seriesId][]", item) for item in series)
+    url = "https://api.eia.gov/v2/natural-gas/pri/fut/data/?" + urllib.parse.urlencode(params)
+    payload = _download_json(url)
+    try:
+        frame = pd.DataFrame(payload["response"]["data"])
+        frame["observation_date"] = pd.to_datetime(frame["period"], errors="raise").dt.normalize()
+        frame["value"] = pd.to_numeric(frame["value"], errors="coerce")
+        frame["seriesId"] = frame["seriesId"].astype(str).str.upper()
+        pivot = frame.pivot_table(index="observation_date", columns="seriesId", values="value", aggfunc="last")
+        pivot = pivot.rename(columns={"RNGC1": "ng_contract_1", "RNGC2": "ng_contract_2", "RNGC3": "ng_contract_3", "RNGC4": "ng_contract_4"})
+        for column in ("ng_contract_1", "ng_contract_2", "ng_contract_3", "ng_contract_4"):
+            if column not in pivot:
+                pivot[column] = float("nan")
+        pivot["ng_calendar_spread_1_2"] = pivot["ng_contract_2"] - pivot["ng_contract_1"]
+        pivot["ng_calendar_spread_1_3"] = pivot["ng_contract_3"] - pivot["ng_contract_1"]
+        pivot["ng_calendar_spread_1_4"] = pivot["ng_contract_4"] - pivot["ng_contract_1"]
+        pivot["ng_curve_slope_1_2"] = pivot["ng_contract_2"] / pivot["ng_contract_1"] - 1.0
+        pivot["available_at"] = pivot.index + pd.Timedelta(days=1)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DataValidationError(f"EIA NYMEX futures schema invalid: {exc}") from exc
+    if pivot.empty:
+        raise DataValidationError("EIA NYMEX futures history is empty")
+    return pivot
+
+
 def make_point_in_time_context(
     context: pd.DataFrame, sessions: pd.DatetimeIndex, *, asof_column: str = "available_at"
 ) -> pd.DataFrame:

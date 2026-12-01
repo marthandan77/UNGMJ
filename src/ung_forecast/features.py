@@ -72,7 +72,10 @@ def build_features(
     if context is not None:
         if "available_at" not in context.columns:
             raise ValueError("context must contain available_at")
-        for column in ("storage_bcf", "managed_money_net_pct_oi", "producer_merchant_net_pct_oi"):
+        for column in ("storage_bcf", "managed_money_net_pct_oi", "producer_merchant_net_pct_oi",
+                       "ng_contract_1", "ng_contract_2", "ng_contract_3", "ng_contract_4",
+                       "ng_calendar_spread_1_2", "ng_calendar_spread_1_3", "ng_calendar_spread_1_4",
+                       "ng_curve_slope_1_2"):
             if column not in context:
                 continue
             # Align each feed independently. A shared as-of join can replace an

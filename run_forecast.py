@@ -12,6 +12,7 @@ from ung_forecast.context_data import (
     combine_context_sources,
     fetch_cftc_positioning,
     fetch_eia_henry_hub_spot,
+    fetch_eia_nymex_futures,
     fetch_eia_storage,
 )
 from ung_forecast.feed_status import (
@@ -40,8 +41,13 @@ def main() -> None:
         describe_price_feed("Alpaca UNG daily SIP", fetched, "Primary UNG OHLCV"),
     ]
     context = []
-    henry_hub_snapshot = fetch_eia_henry_hub_spot()
     context_status = {}
+    henry_hub_snapshot = fetch_eia_henry_hub_spot()
+    try:
+        context.append(fetch_eia_nymex_futures())
+        context_status["eia_nymex_futures"] = "AVAILABLE"
+    except Exception as exc:
+        context_status["eia_nymex_futures"] = f"UNAVAILABLE: {type(exc).__name__}"
     feed_specs = (
         (
             "eia_storage",
