@@ -53,11 +53,11 @@ class ForecastLedger:
     def append_outside_rth_feature(self, record: dict[str, Any]) -> bool:
         """Persist each scheduled premarket snapshot once per target session and slot."""
         existing = {
-            (str(row["target_session"]), str(row.get("snapshot_slot", "one_hour")))
+            (str(row["target_session"]), str(row.get("snapshot_slot", "latest")), str(row.get("available_at", "")))
             for row in self.outside_rth_features()
             if row.get("source") == "alpaca_sip_1m_extended"
         }
-        key = (str(record["target_session"]), str(record.get("snapshot_slot", "one_hour")))
+        key = (str(record["target_session"]), str(record.get("snapshot_slot", "latest")), str(record.get("available_at", "")))
         if key in existing:
             return False
         with self.outside_rth_path.open("a", encoding="utf-8") as stream:

@@ -210,12 +210,11 @@ with desk_tab:
         target_records=[r for r in ledger.outside_rth_features() if r.get("target_session")==selected["target_session"]]
         if target_records:
             st.markdown("#### Outside-RTH monitor")
-            mid=next((r for r in target_records if r.get("snapshot_slot")=="mid"),None)
-            one_hour=next((r for r in target_records if r.get("snapshot_slot")=="one_hour"),None)
+            latest=next((r for r in reversed(target_records) if r.get("snapshot_slot")=="latest"),None)
             post=next((r for r in reversed(target_records) if r.get("ung_after_hours_last_price") is not None),None)
             o1,o2,o3=st.columns(3)
-            o1.metric("Premarket · 6:45 ET",money(mid.get("ung_premarket_mid_last_price")) if mid else "Not captured",f"{float(mid['ung_premarket_mid_return']):+.2%} vs prior close" if mid and mid.get("ung_premarket_mid_return") is not None else None)
-            o2.metric("Premarket · 8:30 ET",money(one_hour.get("ung_premarket_1h_last_price")) if one_hour else "Not captured",f"{float(one_hour['ung_premarket_1h_return']):+.2%} vs prior close" if one_hour and one_hour.get("ung_premarket_1h_return") is not None else None)
+            o1.metric("Latest extended price",money(latest.get("ung_premarket_latest_last_price")) if latest else "Not captured",f"{float(latest['ung_premarket_latest_return']):+.2%} vs prior close" if latest and latest.get("ung_premarket_latest_return") is not None else None)
+            o2.metric("Latest observation",str(latest.get("available_at", "Not captured")) if latest else "Not captured")
             o3.metric("Prior after-hours close",money(post.get("ung_after_hours_last_price")) if post else "Not captured",f"{float(post['ung_after_hours_return']):+.2%} vs RTH close" if post and post.get("ung_after_hours_return") is not None else None)
         st.caption(f"Forecast range width: {(high-low)/ref*100:.2f}% of reference close.")
         with st.container(border=True):

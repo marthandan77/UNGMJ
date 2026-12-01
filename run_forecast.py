@@ -88,7 +88,7 @@ def main() -> None:
         ledger.append_outside_rth_feature(snapshot)
         outside_rth_slot = snapshot["snapshot_slot"]
         outside_rth_status = "AVAILABLE"
-        slot_prefix = "mid" if snapshot["snapshot_slot"] == "mid" else "1h"
+        slot_prefix = "latest"
         premarket_return = float(snapshot[f"ung_premarket_{slot_prefix}_return"])
         data_feeds.append({
             "source": "Alpaca UNG 1-minute extended session (SIP)",
@@ -98,7 +98,7 @@ def main() -> None:
             "available_at": snapshot["available_at"],
             "retrieved_at": snapshot["retrieved_at"],
             "source_url": intraday.snapshot.source_url,
-            "role": f"{snapshot['snapshot_slot']} pre-open snapshot and prior after-hours features",
+            "role": "Latest extended-hours snapshot and prior after-hours features",
             "note": "15-minute-delayed consolidated SIP OHLCV bars; no bid/ask spread or quote depth.",
         })
     except Exception as exc:

@@ -16,25 +16,22 @@ OUTSIDE_RTH_COLUMNS = (
     "ung_after_hours_return", "ung_after_hours_range_pct", "ung_after_hours_volume_ratio",
     "ung_premarket_mid_return", "ung_premarket_mid_range_pct", "ung_premarket_mid_volume_ratio",
     "ung_premarket_1h_return", "ung_premarket_1h_range_pct", "ung_premarket_1h_volume_ratio",
+    "ung_premarket_latest_return", "ung_premarket_latest_range_pct", "ung_premarket_latest_volume_ratio",
 )
 
 
 def build_current_outside_rth_snapshot(
     intraday: pd.DataFrame, daily_ung: pd.DataFrame, *, now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Build the 6:45 or 8:30 a.m. ET snapshot from the delayed data fetch.
+    """Build a latest-available extended-hours snapshot from delayed data.
 
     The output is indexed to the previous completed UNG RTH session because the
     normal forecast targets the current session as horizon one. Alpaca supplies
     consolidated SIP OHLCV bars, not quote spreads or order-book depth here.
     """
     now_et = (now or datetime.now(ET)).astimezone(ET)
-    if time(6, 55) <= now_et.time() <= time(7, 15):
-        snapshot_slot, cutoff_time = "mid", time(6, 45)
-    elif time(8, 40) <= now_et.time() <= time(9, 0):
-        snapshot_slot, cutoff_time = "one_hour", time(8, 30)
-    else:
-        raise DataValidationError("outside-RTH data is fetched at 07:00 or 08:45 ET")
+    snapshot_slot = "latest"
+    cutoff = pd.Timestamp(now_et - pd.Timedelta(minutes=16))
     if intraday.empty or not isinstance(intraday.index, pd.DatetimeIndex) or intraday.index.tz is None:
         raise DataValidationError("Alpaca intraday frame must have timezone-aware timestamps")
 
@@ -42,10 +39,10 @@ def build_current_outside_rth_snapshot(
     local = intraday.copy()
     local.index = local_index
     target_date = now_et.date()
-    cutoff = pd.Timestamp(datetime.combine(target_date, cutoff_time, tzinfo=ET))
     current_pre = local.loc[
         (local.index.date == target_date)
         & (local.index.time >= time(4, 0))
+        & ((local.index.time < time(9, 30)) | (local.index.time >= time(16, 0)))
         & (local.index < cutoff)
     ]
     if current_pre.empty:
@@ -93,7 +90,10 @@ def build_current_outside_rth_snapshot(
     prior_post = [value for value in post_volumes if value > 0]
     prior_post_volume = median(prior_post) if prior_post else float("nan")
     last_pre_price = float(current_pre["close"].iloc[-1])
-    slot_prefix = "mid" if snapshot_slot == "mid" else "1h"
+    slot_prefix = "latest"
+    latest_return = last_pre_price / reference_close - 1.0
+    latest_range = (float(current_pre["high"].max()) - float(current_pre["low"].min())) / reference_close
+    latest_volume = current_pre_volume / prior_pre_volume if prior_pre_volume > 0 else None
     values = {
         "origin_session": origin.date().isoformat(),
         "target_session": target_date.isoformat(),
@@ -105,6 +105,13 @@ def build_current_outside_rth_snapshot(
         f"ung_premarket_{slot_prefix}_return": last_pre_price / reference_close - 1.0,
         f"ung_premarket_{slot_prefix}_range_pct": (float(current_pre["high"].max()) - float(current_pre["low"].min())) / reference_close,
         f"ung_premarket_{slot_prefix}_volume_ratio": current_pre_volume / prior_pre_volume if prior_pre_volume > 0 else None,
+        # Retain the old names as aliases so existing ML formulas keep working.
+        "ung_premarket_mid_return": latest_return,
+        "ung_premarket_mid_range_pct": latest_range,
+        "ung_premarket_mid_volume_ratio": latest_volume,
+        "ung_premarket_1h_return": latest_return,
+        "ung_premarket_1h_range_pct": latest_range,
+        "ung_premarket_1h_volume_ratio": latest_volume,
         "ung_after_hours_return": float(previous_post["close"].iloc[-1]) / reference_close - 1.0 if not previous_post.empty else None,
         "ung_after_hours_range_pct": (float(previous_post["high"].max()) - float(previous_post["low"].min())) / reference_close if not previous_post.empty else None,
         "ung_after_hours_volume_ratio": current_post_volume / prior_post_volume if not previous_post.empty and prior_post_volume > 0 else None,
