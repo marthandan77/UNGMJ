@@ -54,6 +54,12 @@ def fetch_eia_storage(api_key: str | None = None) -> pd.DataFrame:
     """
     key = api_key or os.getenv("EIA_API_KEY")
     if not key:
+        try:
+            import streamlit as st
+            key = st.secrets.get("EIA_API_KEY", "") or st.secrets.get("eia", {}).get("api_key", "")
+        except Exception:
+            key = ""
+    if not key:
         return fetch_eia_storage_xls()
     params = [
         ("api_key", key), ("frequency", "weekly"), ("data[0]", "value"),
@@ -171,6 +177,12 @@ def fetch_eia_henry_hub_spot() -> HenryHubSpotSnapshot:
 def fetch_eia_nymex_futures(api_key: str | None = None) -> pd.DataFrame:
     """Fetch EIA historical Henry Hub/NYMEX contract series and curve spreads."""
     key = api_key or os.getenv("EIA_API_KEY")
+    if not key:
+        try:
+            import streamlit as st
+            key = st.secrets.get("EIA_API_KEY", "") or st.secrets.get("eia", {}).get("api_key", "")
+        except Exception:
+            key = ""
     if not key:
         raise DataValidationError("EIA_API_KEY is required for NYMEX futures history")
     series = ["RNGC1", "RNGC2", "RNGC3", "RNGC4"]
