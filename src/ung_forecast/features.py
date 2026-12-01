@@ -8,14 +8,10 @@ import pandas as pd
 FORECAST_FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
     "momentum": ("return_1", "return_3", "return_5", "return_10", "return_20", "rsi_14"),
     "volatility_range": ("range_5", "range_10", "range_20", "realized_vol_5", "realized_vol_10", "realized_vol_20", "atr_14_pct"),
-    "trend": ("price_vs_ema_5", "price_vs_ema_10", "price_vs_ema_20", "price_vs_ema_50"),
     "volume": ("volume_ratio_20", "volume_zscore_20"),
-    "gas_context": ("henry_hub_return_1", "ung_gas_spread_1", "storage_bcf", "managed_money_net_pct_oi", "producer_merchant_net_pct_oi"),
-    "futures_curve": ("ng_front_return_1", "ng_front_return_5", "ng_front_realized_vol_5", "ng_front_volume_ratio", "ng_front_open_interest_change", "ng_curve_slope_1_2", "ng_curve_slope_1_6", "ng_calendar_spread_1_2"),
-    "weather": ("hdd_forecast", "hdd_forecast_change_1d", "hdd_forecast_change_3d", "cdd_forecast", "weather_ensemble_spread"),
-    "fundamentals": ("eia_storage_surprise_bcf", "eia_storage_change_bcf", "managed_money_net_pct_oi", "producer_merchant_net_pct_oi"),
+    # Keep context data available to the full-information model, but avoid
+    # training a separate expert for every optional context source.
     "outside_rth_mid": ("ung_after_hours_return", "ung_after_hours_range_pct", "ung_after_hours_volume_ratio", "ung_premarket_mid_return", "ung_premarket_mid_range_pct", "ung_premarket_mid_volume_ratio"),
-    "outside_rth_1h": ("ung_after_hours_return", "ung_after_hours_range_pct", "ung_after_hours_volume_ratio", "ung_premarket_1h_return", "ung_premarket_1h_range_pct", "ung_premarket_1h_volume_ratio"),
 }
 
 
