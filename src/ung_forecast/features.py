@@ -6,11 +6,8 @@ import pandas as pd
 
 
 FORECAST_FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
-    "momentum": ("return_1", "return_3", "return_5", "return_10", "return_20", "rsi_14"),
-    "volatility_range": ("range_5", "range_10", "range_20", "realized_vol_5", "realized_vol_10", "realized_vol_20", "atr_14_pct"),
-    "volume": ("volume_ratio_20", "volume_zscore_20"),
-    # Keep context data available to the full-information model, but avoid
-    # training a separate expert for every optional context source.
+    # Keep momentum, volatility, volume, gas, storage, and curve data in the
+    # full-information model. Train only one specialist for outside-RTH data.
     "outside_rth_mid": ("ung_after_hours_return", "ung_after_hours_range_pct", "ung_after_hours_volume_ratio", "ung_premarket_mid_return", "ung_premarket_mid_range_pct", "ung_premarket_mid_volume_ratio"),
 }
 
