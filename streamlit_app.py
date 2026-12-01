@@ -52,6 +52,29 @@ REPORT_PATH = LEDGER_DIR / "latest-run.json"
 DATA_BUDGET_BYTES = 8 * 1024 * 1024
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_daily_bars():
+    return fetch_alpaca_ung_daily()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_intraday_bars():
+    return fetch_alpaca_ung_intraday()
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_context():
+    results = {}
+    statuses = {}
+    for key, fetcher in (("eia_storage", fetch_eia_storage), ("cftc_positioning", fetch_cftc_positioning)):
+        try:
+            results[key] = fetcher()
+            statuses[key] = "AVAILABLE"
+        except Exception as exc:
+            statuses[key] = f"UNAVAILABLE: {type(exc).__name__}"
+    return results, statuses
+
+
 def latest_vintage(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not rows:
         return []
@@ -99,22 +122,20 @@ def prior_consensus(ledger: ForecastLedger, forecast: dict[str, Any]) -> dict[st
 
 def run_scan(ledger: ForecastLedger) -> None:
     with st.spinner("Fetching prices and updating the adaptive forecast…"):
-        fetched = fetch_alpaca_ung_daily()
+        fetched = cached_daily_bars()
         feeds = [describe_price_feed("Alpaca UNG daily SIP", fetched, "Daily range model input")]
-        contexts, context_status = [], {}
+        context_frames, context_status = cached_context()
+        contexts = [context_frames[key] for key in ("eia_storage", "cftc_positioning") if key in context_frames]
         specs = (
             ("eia_storage", "EIA storage", fetch_eia_storage, ("storage_bcf",), "https://www.eia.gov/dnav/ng/NG_STOR_WKLY_S1_W.htm", "Older workbook rows do not preserve every release vintage."),
             ("cftc_positioning", "CFTC natural-gas positioning", fetch_cftc_positioning, ("managed_money_net_pct_oi", "producer_merchant_net_pct_oi"), "https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm", "Release timing is estimated for holiday weeks."),
         )
-        for key, name, fetcher, columns, url, note in specs:
-            try:
-                frame = fetcher()
-                contexts.append(frame)
-                context_status[key] = "AVAILABLE"
+        for key, name, _fetcher, columns, url, note in specs:
+            frame = context_frames.get(key)
+            if frame is not None:
                 feeds.append(describe_context_feed(name, frame, value_columns=columns, availability_note=note, source_url=url))
-            except Exception as exc:
-                context_status[key] = f"UNAVAILABLE: {type(exc).__name__}"
-                feeds.append(unavailable_feed(name, f"Fetch failed ({type(exc).__name__})."))
+            else:
+                feeds.append(unavailable_feed(name, context_status.get(key, "Fetch unavailable")))
         feeds.extend([
             unavailable_feed("NG futures curve", "No contract-level feed is configured.", status="NOT_CONFIGURED"),
             unavailable_feed("Weather / LNG / production", "No point-in-time provider is configured.", status="NOT_CONFIGURED"),
@@ -123,7 +144,7 @@ def run_scan(ledger: ForecastLedger) -> None:
         scored = ledger.score_matured(fetched.frame)
         outside_status, outside_slot = "UNAVAILABLE", None
         try:
-            intraday = fetch_alpaca_ung_intraday()
+            intraday = cached_intraday_bars()
             snapshot = build_current_outside_rth_snapshot(intraday.frame, fetched.frame)
             snapshot["retrieved_at"] = intraday.snapshot.retrieved_at.isoformat()
             ledger.append_outside_rth_feature(snapshot)
@@ -140,7 +161,9 @@ def run_scan(ledger: ForecastLedger) -> None:
             feeds.append(unavailable_feed("Alpaca UNG 1-minute SIP extended session", f"Snapshot unavailable ({type(exc).__name__}); scheduled fetches run at 7:02 and 8:47 a.m. ET."))
         generated = generate_rolling_forecasts(fetched.frame, context=combine_context_sources(contexts),
             outside_rth=outside_rth_frame(ledger.outside_rth_features()), ledger=ledger)
-        storage = ledger.purge()
+        # Ledger maintenance is intentionally outside the interactive scan;
+        # rewriting JSONL files here makes every refresh unnecessarily slow.
+        storage = {"ledger_bytes": storage_bytes()}
         report = {"run_at":datetime.now(timezone.utc).isoformat(), "trigger":"manual_scan",
             "status":"READY" if contexts else "PROVISIONAL", "provider":"alpaca",
             "agreement":"Alpaca consolidated SIP", "context":context_status,
@@ -155,7 +178,6 @@ def run_scan(ledger: ForecastLedger) -> None:
         st.session_state["latest_forecasts"] = latest_vintage(generated)
         st.session_state["latest_bars"] = fetched.frame.tail(180)
         st.session_state["run_report"] = report
-        st.cache_data.clear()
 
 
 ledger = ForecastLedger()

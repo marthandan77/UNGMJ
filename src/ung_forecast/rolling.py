@@ -32,6 +32,9 @@ def generate_rolling_forecasts(
     ung = ung.sort_index()
     features = build_features(ung, henry_hub, context, outside_rth)
     experts = forecast_expert_columns(features, min_observations=min_rows + 5)
+    # Model weights depend only on the current ledger state. Compute them once
+    # per scan instead of rereading and replaying outcomes for every horizon.
+    learned_weights = compute_model_weights(ledger.outcomes()) if ledger is not None else []
     latest_session = ung.index[-1]
     issued_at = datetime.now(timezone.utc).isoformat()
     reference = float(ung.iloc[-1].close)
@@ -75,7 +78,6 @@ def generate_rolling_forecasts(
                 ledger.append_forecast(record)
 
         if include_consensus:
-            learned_weights = compute_model_weights(ledger.outcomes()) if ledger is not None else []
             consensus_rows = build_dma_consensus(horizon_candidates, learned_weights)
             for consensus in consensus_rows:
                 identity = (
