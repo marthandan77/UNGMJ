@@ -1,10 +1,12 @@
 from ung_forecast.weights import compute_model_weights
+from ung_forecast.versions import LEARNING_VERSION
 
 
 def rows(model, error, n=20):
     return [
         {"model_name": model, "horizon": 1, "target_session": f"2026-01-{i + 1:02d}",
-         "reference_close": 100.0, "low_error": error, "close_error": error, "high_error": error}
+         "reference_close": 100.0, "low_error": error, "close_error": error, "high_error": error,
+         "learning_version": LEARNING_VERSION}
         for i in range(n)
     ]
 

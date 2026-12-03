@@ -30,4 +30,5 @@ def test_matured_forecasts_are_scored_once(tmp_path) -> None:
     expected_scored = sum(row["target_session"] == target.date().isoformat() for row in records)
     assert ledger.score_matured(bars) == expected_scored
     assert ledger.score_matured(bars) == 0
-    assert len(ledger.outcomes()) == 1
+    assert len(ledger.outcomes()) == expected_scored
+    assert len({row["forecast_id"] for row in ledger.outcomes()}) == expected_scored

@@ -1,11 +1,12 @@
 from ung_forecast.scorecards import build_scorecards, empirical_range_calibration
+from ung_forecast.versions import LEARNING_VERSION
 
 
 def outcomes(n=30):
     return [{
         "model_name": "hist_gradient_boosting", "horizon": 1, "close_error": 1.0,
         "low_error": -0.5, "high_error": 0.5, "range_contains_day": True,
-        "predicted_range_width": 2.0,
+        "predicted_range_width": 2.0, "learning_version": LEARNING_VERSION,
     } for _ in range(n)]
 
 
