@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from typing import Any
+from .versions import LEARNING_VERSION
 
 
 DMA_FORGETTING_FACTOR = 0.98
@@ -31,6 +32,8 @@ def compute_model_weights(
     """
     grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for row in outcomes:
+        if row.get("learning_version") != LEARNING_VERSION:
+            continue
         model_name = str(row.get("model_name", ""))
         if not (model_name == "hist_gradient_boosting" or model_name.startswith("hgb_expert_")):
             continue
@@ -132,10 +135,17 @@ def build_dma_consensus(
             raw = {row["model_name"]: 1.0 for row in candidates}
             total = float(len(candidates))
         normalized = {name: value / total for name, value in raw.items()}
-        consensus = {
-            key: sum(float(row[key]) * normalized[row["model_name"]] for row in candidates)
-            for key in fields
-        }
+        consensus = {}
+        for key in fields:
+            if key == "probability_up":
+                available = [row for row in candidates if row.get(key) is not None]
+                mass = sum(normalized[row["model_name"]] for row in available)
+                consensus[key] = (
+                    sum(float(row[key]) * normalized[row["model_name"]] for row in available) / mass
+                    if mass > 0 else None
+                )
+            else:
+                consensus[key] = sum(float(row[key]) * normalized[row["model_name"]] for row in candidates)
         consensus["predicted_low"] = min(consensus["predicted_low"], consensus["expected_close"])
         consensus["predicted_high"] = max(consensus["predicted_high"], consensus["expected_close"])
         base = candidates[0]

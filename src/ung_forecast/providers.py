@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from .contracts import DataValidationError, FetchedFrame, SourceSnapshot, validate_ohlcv
+from .paths import storage_root
 
 
 ET = ZoneInfo("America/New_York")
@@ -162,6 +163,10 @@ def _bars_frame(bars: list[dict[str, Any]], *, intraday: bool = False) -> pd.Dat
             "close": [bar["c"] for bar in bars],
             "volume": [bar["v"] for bar in bars],
         }, index=pd.to_datetime([bar["t"] for bar in bars], utc=True))
+        if any(bar.get("n") is not None for bar in bars):
+            frame["trade_count"] = pd.to_numeric([bar.get("n") for bar in bars], errors="coerce")
+        if any(bar.get("vw") is not None for bar in bars):
+            frame["vwap"] = pd.to_numeric([bar.get("vw") for bar in bars], errors="coerce")
         frame.index.name = "timestamp"
         frame = frame.sort_index()
         if frame.index.has_duplicates:
@@ -201,15 +206,36 @@ def fetch_alpaca_ung_daily() -> FetchedFrame:
     """
     now = datetime.now(timezone.utc)
     safe_end = now - timedelta(minutes=16)
+    cache_path = storage_root() / "market" / "UNG_daily_1d.csv"
+    cached = None
+    if cache_path.exists():
+        try:
+            cached = pd.read_csv(cache_path, index_col=0, parse_dates=True)
+            if cached.index.tz is not None:
+                cached.index = cached.index.tz_convert(None)
+            cached.index = cached.index.normalize()
+            cached = validate_ohlcv(cached)
+            if len(cached) < 500:
+                cached = None
+        except (OSError, ValueError, DataValidationError):
+            cached = None
+    start_date = (
+        (cached.index[-1] - pd.Timedelta(days=10)).date().isoformat()
+        if cached is not None else "2016-01-01"
+    )
     bars, raw, url = _request_bars({
         "timeframe": "1Day",
-        "start": "2016-01-01T00:00:00Z",
+        "start": f"{start_date}T00:00:00Z",
         "end": safe_end.isoformat().replace("+00:00", "Z"),
         "feed": "sip",
+        "adjustment": "split",
         "sort": "asc",
         "limit": "10000",
     })
     frame = _bars_frame(bars)
+    if cached is not None:
+        combined = pd.concat([cached, frame])
+        frame = validate_ohlcv(combined.loc[~combined.index.duplicated(keep="last")].sort_index())
     today_et = datetime.now(ET).date()
     frame = frame.loc[frame.index.date < today_et]
     if len(frame) < 500:
@@ -217,6 +243,10 @@ def fetch_alpaca_ung_daily() -> FetchedFrame:
     latest = frame.index[-1].date()
     if (today_et - latest).days > 5:
         raise DataValidationError(f"Alpaca UNG daily history is stale: {latest}")
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = cache_path.with_suffix(".tmp")
+    temp_path.write_text(frame.to_csv(index_label="session", date_format="%Y-%m-%d"), encoding="utf-8")
+    temp_path.replace(cache_path)
     return FetchedFrame(frame, _snapshot("UNG", url, raw, latest), raw)
 
 
@@ -260,6 +290,35 @@ def fetch_alpaca_ung_intraday(*, days: int = 7) -> FetchedFrame:
         raise DataValidationError("Alpaca latest premarket bar is more than 15 minutes stale")
     snapshot = _snapshot(f"UNG_1m_{snapshot_slot}", url, raw, now_et.date())
     return FetchedFrame(frame, snapshot, raw)
+
+
+def fetch_alpaca_ung_snapshot(*, feed: str = "delayed_sip") -> dict[str, Any]:
+    """Fetch one quote/trade snapshot for compact, timestamped ML features."""
+    key, secret, credential_source = _alpaca_credentials()
+    query = urllib.parse.urlencode({"feed": feed})
+    url = f"https://data.alpaca.markets/v2/stocks/UNG/snapshot?{query}"
+    request = urllib.request.Request(url, headers={
+        "APCA-API-KEY-ID": key,
+        "APCA-API-SECRET-KEY": secret,
+        "Accept": "application/json",
+        "User-Agent": "UNG-Quant-Desk/1.0",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            raw = response.read()
+        payload = json.loads(raw)
+    except HTTPError as exc:
+        raise DataValidationError(f"Alpaca snapshot request failed: HTTP {exc.code}.") from exc
+    except Exception as exc:
+        raise DataValidationError(f"Alpaca snapshot response invalid: {type(exc).__name__}.") from exc
+    if not isinstance(payload, dict):
+        raise DataValidationError("Alpaca snapshot must be a JSON object.")
+    payload["_source_metadata"] = {
+        "instrument": "UNG", "feed": feed, "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "content_sha256": hashlib.sha256(raw).hexdigest(), "source_url": url,
+        "credential_source": credential_source,
+    }
+    return payload
 
 
 def compare_sources(first: FetchedFrame, second: FetchedFrame, *, tolerance: float = 0.03) -> str:

@@ -4,11 +4,22 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from typing import Any
+from .versions import LEARNING_VERSION
 
 
 def build_scorecards(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
-    for row in outcomes:
+    ordered = sorted(outcomes, key=lambda row: str(row.get("scored_at", "")))
+    deduplicated: dict[tuple[str, int, str], dict[str, Any]] = {}
+    for position, row in enumerate(ordered):
+        if row.get("learning_version") != LEARNING_VERSION:
+            continue
+        key = (
+            str(row["model_name"]), int(row["horizon"]),
+            str(row.get("target_session", row.get("scored_at", position))),
+        )
+        deduplicated[key] = row
+    for row in deduplicated.values():
         groups[(str(row["model_name"]), int(row["horizon"]))].append(row)
     result = []
     for (model_name, horizon), rows in sorted(groups.items()):
@@ -17,7 +28,7 @@ def build_scorecards(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
             count = len(sample)
             return {
                 "mean_abs_close_error": sum(abs(float(r["close_error"])) for r in sample) / count,
-                "range_coverage": sum(bool(r["range_contains_day"]) for r in sample) / count,
+                "range_coverage": sum(bool(r.get("range_contains_path", r["range_contains_day"])) for r in sample) / count,
                 "average_range_width": sum(float(r.get("predicted_range_width", 0.0)) for r in sample) / count,
             }
         all_metrics = metrics(rows)

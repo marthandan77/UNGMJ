@@ -58,8 +58,9 @@ def validate_ohlcv(frame: pd.DataFrame, *, instrument: str = "UNG") -> pd.DataFr
     missing = [column for column in OHLCV_COLUMNS if column not in frame.columns]
     if missing:
         raise DataValidationError(f"{instrument}: missing columns {missing}")
-    frame = frame.loc[:, list(OHLCV_COLUMNS)].apply(pd.to_numeric, errors="coerce")
-    if frame.empty or frame.isna().any().any():
+    extras = [column for column in ("trade_count", "vwap") if column in frame.columns]
+    frame = frame.loc[:, [*OHLCV_COLUMNS, *extras]].apply(pd.to_numeric, errors="coerce")
+    if frame.empty or frame.loc[:, list(OHLCV_COLUMNS)].isna().any().any():
         raise DataValidationError(f"{instrument}: empty or incomplete OHLCV data")
     if (frame[["open", "high", "low", "close", "volume"]] <= 0).any().any():
         raise DataValidationError(f"{instrument}: OHLCV values must be positive")

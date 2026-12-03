@@ -3,13 +3,18 @@ from __future__ import annotations
 
 import math
 from typing import Any
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from .versions import LEARNING_VERSION
 
 
 def _adaptive_miscoverage(rows: list[dict[str, Any]], target: float, learning_rate: float) -> float:
     """Replay the ACI level updates from matured outcomes in time order."""
     alpha = target
     for row in rows:
-        covered = bool(row.get("range_contains_day", False))
+        covered = bool(row.get("range_contains_path", row.get("range_contains_day", False)))
         error = 0.0 if covered else 1.0
         # A miss lowers alpha, which raises the residual quantile and widens
         # the next interval. Sustained coverage does the reverse.
@@ -32,6 +37,7 @@ def calibrate_range(
     rows = [
         row for row in outcomes
         if row.get("model_name") == forecast.get("model_name")
+        and row.get("learning_version") == forecast.get("learning_version") == LEARNING_VERSION
         and int(row.get("horizon", -1)) == int(forecast.get("horizon", -2))
         and "low_error" in row and "high_error" in row
     ]
@@ -66,6 +72,44 @@ def calibrate_range(
     result["calibration_lower_expansion"] = lower_expansion
     result["calibration_upper_expansion"] = upper_expansion
     result["calibration_recent_coverage"] = sum(
-        bool(row.get("range_contains_day", False)) for row in recent
+        bool(row.get("range_contains_path", row.get("range_contains_day", False))) for row in recent
     ) / len(recent)
+    return result
+
+
+def calibrate_direction(
+    forecast: dict[str, Any], outcomes: list[dict[str, Any]], *,
+    minimum: int = 30, window: int = 200,
+) -> dict[str, Any]:
+    """Calibrate direction from prior matured forecasts, never in-sample fit residuals."""
+    rows = [
+        row for row in outcomes
+        if row.get("model_name") == forecast.get("model_name")
+        and row.get("learning_version") == forecast.get("learning_version") == LEARNING_VERSION
+        and int(row.get("horizon", -1)) == int(forecast.get("horizon", -2))
+        and row.get("predicted_return") is not None
+        and row.get("actual_return") is not None
+    ]
+    rows.sort(key=lambda row: (str(row.get("target_session", "")), str(row.get("scored_at", ""))))
+    unique: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        unique[str(row.get("target_session", row.get("scored_at", len(unique))))] = row
+    rows = list(unique.values())[-window:]
+    result = dict(forecast)
+    result["direction_calibration_samples"] = len(rows)
+    if len(rows) < minimum:
+        result["probability_up"] = None
+        result["probability_status"] = "WARMING_UP"
+        return result
+    x = np.asarray([float(row["predicted_return"]) for row in rows], dtype=float).reshape(-1, 1)
+    y = np.asarray([float(row["actual_return"]) > 0 for row in rows], dtype=int)
+    if min(int((y == 0).sum()), int((y == 1).sum())) < 5:
+        result["probability_up"] = None
+        result["probability_status"] = "INSUFFICIENT_DIRECTION_CLASSES"
+        return result
+    model = make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=300))
+    model.fit(x, y)
+    current_return = (float(forecast["expected_close"]) / max(float(forecast["reference_close"]), 1e-12)) - 1.0
+    result["probability_up"] = float(model.predict_proba([[current_return]])[0, 1])
+    result["probability_status"] = "CALIBRATED_OUT_OF_SAMPLE"
     return result

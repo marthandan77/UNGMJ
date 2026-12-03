@@ -14,8 +14,11 @@ from .contracts import DataValidationError
 ET = ZoneInfo("America/New_York")
 OUTSIDE_RTH_COLUMNS = (
     "ung_after_hours_return", "ung_after_hours_range_pct", "ung_after_hours_volume_ratio",
+    "ung_after_hours_trade_count_ratio", "ung_after_hours_vwap_deviation",
     "ung_premarket_mid_return", "ung_premarket_mid_range_pct", "ung_premarket_mid_volume_ratio",
+    "ung_premarket_mid_trade_count_ratio", "ung_premarket_mid_vwap_deviation",
     "ung_premarket_1h_return", "ung_premarket_1h_range_pct", "ung_premarket_1h_volume_ratio",
+    "ung_premarket_1h_trade_count_ratio", "ung_premarket_1h_vwap_deviation",
 )
 
 
@@ -50,7 +53,7 @@ def build_current_outside_rth_snapshot(
     ]
     if current_pre.empty:
         raise DataValidationError(f"no UNG premarket bars available by {cutoff_time.strftime('%H:%M')} ET for {target_date}")
-    last_bar_end = current_pre.index[-1] + pd.Timedelta(minutes=5)
+    last_bar_end = current_pre.index[-1] + pd.Timedelta(minutes=1)
     if cutoff - last_bar_end > pd.Timedelta(minutes=15):
         raise DataValidationError("latest UNG premarket bar is more than 15 minutes stale")
 
@@ -76,22 +79,40 @@ def build_current_outside_rth_snapshot(
 
     previous_post = session_bars(origin.date(), time(16, 0), time(20, 0))
     previous_pre_sessions: list[float] = []
+    previous_pre_trade_counts: list[float] = []
     prior_dates = sorted({stamp.date() for stamp in local.index if stamp.date() < target_date})
     for session_date in prior_dates[-5:]:
         bars = session_bars(session_date, time(4, 0), cutoff_time)
         if not bars.empty:
             previous_pre_sessions.append(float(bars["volume"].sum()))
+            if "trade_count" in bars:
+                previous_pre_trade_counts.append(float(bars["trade_count"].fillna(0).sum()))
     post_volumes = []
+    post_trade_counts = []
     for session_date in [day for day in prior_dates if day < origin.date()][-5:]:
         bars = session_bars(session_date, time(16, 0), time(20, 0))
         if not bars.empty:
             post_volumes.append(float(bars["volume"].sum()))
+            if "trade_count" in bars:
+                post_trade_counts.append(float(bars["trade_count"].fillna(0).sum()))
 
     current_pre_volume = float(current_pre["volume"].sum())
     prior_pre_volume = median(previous_pre_sessions) if previous_pre_sessions else float("nan")
     current_post_volume = float(previous_post["volume"].sum()) if not previous_post.empty else float("nan")
     prior_post = [value for value in post_volumes if value > 0]
     prior_post_volume = median(prior_post) if prior_post else float("nan")
+    pre_trades = float(current_pre["trade_count"].fillna(0).sum()) if "trade_count" in current_pre else None
+    post_trades = float(previous_post["trade_count"].fillna(0).sum()) if not previous_post.empty and "trade_count" in previous_post else None
+    prior_pre_trades = median([value for value in previous_pre_trade_counts if value > 0]) if previous_pre_trade_counts else None
+    prior_post_trades = median([value for value in post_trade_counts if value > 0]) if post_trade_counts else None
+    def weighted_vwap(bars: pd.DataFrame) -> float | None:
+        if bars.empty or "vwap" not in bars:
+            return None
+        valid = bars["vwap"].notna() & bars["volume"].gt(0)
+        if not valid.any():
+            return None
+        return float((bars.loc[valid, "vwap"] * bars.loc[valid, "volume"]).sum() / bars.loc[valid, "volume"].sum())
+    pre_vwap, post_vwap = weighted_vwap(current_pre), weighted_vwap(previous_post)
     last_pre_price = float(current_pre["close"].iloc[-1])
     slot_prefix = "mid" if snapshot_slot == "mid" else "1h"
     values = {
@@ -105,9 +126,13 @@ def build_current_outside_rth_snapshot(
         f"ung_premarket_{slot_prefix}_return": last_pre_price / reference_close - 1.0,
         f"ung_premarket_{slot_prefix}_range_pct": (float(current_pre["high"].max()) - float(current_pre["low"].min())) / reference_close,
         f"ung_premarket_{slot_prefix}_volume_ratio": current_pre_volume / prior_pre_volume if prior_pre_volume > 0 else None,
+        f"ung_premarket_{slot_prefix}_trade_count_ratio": pre_trades / prior_pre_trades if pre_trades is not None and prior_pre_trades else None,
+        f"ung_premarket_{slot_prefix}_vwap_deviation": pre_vwap / reference_close - 1 if pre_vwap else None,
         "ung_after_hours_return": float(previous_post["close"].iloc[-1]) / reference_close - 1.0 if not previous_post.empty else None,
         "ung_after_hours_range_pct": (float(previous_post["high"].max()) - float(previous_post["low"].min())) / reference_close if not previous_post.empty else None,
         "ung_after_hours_volume_ratio": current_post_volume / prior_post_volume if not previous_post.empty and prior_post_volume > 0 else None,
+        "ung_after_hours_trade_count_ratio": post_trades / prior_post_trades if post_trades is not None and prior_post_trades else None,
+        "ung_after_hours_vwap_deviation": post_vwap / reference_close - 1 if post_vwap else None,
     }
     return values
 

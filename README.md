@@ -6,8 +6,9 @@ Professional research system for daily low/close/high forecasts across the next 
 
 - Point-in-time data only; no look-ahead.
 - Fail closed on stale, malformed, incomplete, or unconfirmed data.
-- HistGradientBoosting is the only base learner. It is fit as a full-feature model and as
-  feature-group experts; all component forecasts and the final DMA forecast are recorded.
+- HistGradientBoosting is the only base learner. It is fit as a dense-history baseline and as
+  point-in-time feature-group experts; new sparse feeds stay out of the baseline until they have
+  enough real observations. Component forecasts and the final DMA forecast are recorded.
 - Forecast vintages are immutable and scored only after their target session matures.
 - Matured out-of-sample errors update horizon-specific Dynamic Model Averaging (DMA) weights.
   A multi-horizon adaptive conformal layer widens or tightens the DMA range from joint range misses.
@@ -39,7 +40,16 @@ secrets or the environment variables above.
 
 - `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` are required for Alpaca US equity data. The
   collector requests consolidated SIP bars after the free feed's 15-minute access window.
-- `EIA_API_KEY` enables official weekly working-gas storage ingestion.
+- `ALPACA_OPTIONS_FEED` is optional (`indicative` by default; `opra` requires the relevant
+  entitlement). The model summarizes the current UNG chain into volatility, skew, expected-move,
+  and liquidity features.
+- `EIA_API_KEY` enables official weekly working-gas storage API ingestion. If it is absent, the
+  public EIA workbook is used. EIA Henry Hub daily spot history is also collected from its public
+  workbook and lagged one UNG session because the workbook does not expose a release timestamp for
+  each historical observation.
+- `GLOOM_DATASETS_KEY` (or `GLOOM_API_KEY`) enables NYMEX Henry Hub futures-curve features.
+- `UNGMJ_STORAGE_ROOT` can point to a persistent mounted volume. The ledger and compact raw-source
+  archives are stored beneath that directory; without it, they use the repository's `data/` folder.
 - CFTC positioning uses the official annual archive automatically; `CFTC_NATURAL_GAS_CSV_URL` can override it with an official normalized CSV export.
 - Missing context sources leave the run `PROVISIONAL`; they never silently become zeroes.
 
@@ -48,10 +58,35 @@ input monitor, and walk-forward simulation. The scheduled GitHub Actions runner 
 forecast and outcome ledgers under `data/ledger/`.
 
 The scheduled runner refits HistGradientBoosting experts from the latest available daily
+history. It runs during the premarket collection windows on weekdays and commits the rolling
+ledger plus a compact `data/public/forecast.json` snapshot. The Marthandan Hugging Face Static
+Space reads that public snapshot; **Refresh latest** only reloads published results and does not
+start a scan. Add `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` as GitHub Actions secrets to enable
+the required Alpaca price feed. Add `EIA_API_KEY` and `GLOOM_DATASETS_KEY` as secrets to enable
+those optional context feeds. Set `ALPACA_OPTIONS_FEED` as an Actions variable (`indicative` by
+default; `opra` requires Alpaca entitlement). Do not put credentials in repository files.
+
+The scheduled runner refits HistGradientBoosting experts from the latest available daily
+history. Alpaca daily OHLCV (including VWAP/trade count when returned), two scheduled extended
+session 1-minute summaries, delayed quote/trade snapshots, current options snapshots, and point-in-
+time news features feed the model. Gloom contributes the current natural-gas futures curve. EIA
+contributes weekly storage and lagged Henry Hub spot history; CFTC positioning remains an existing
+supplemental feed. Current-only options, curve, quote, and news inputs are recorded as compact
+timestamped feature vintages and become trainable only after enough real observations accumulate.
+Raw EIA/CFTC history is content-addressed; raw news is retained in a bounded cache. API credentials
+are never written into these records.
+
+The runner refits HistGradientBoosting experts from the latest available daily
 history. DMA uses only previously matured expert outcomes; the consensus is scored for
 calibration and monitoring but excluded from the expert-weight calculation. Weights start
 from an equal prior and adapt as evidence accumulates. This feedback loop does not guarantee
 predictive accuracy.
+
+Direction probability is kept unavailable until the model has enough matured out-of-sample
+forecasts to fit its horizon-specific calibration. The former in-sample residual approximation
+is no longer used. New forecast records also reference a compact, timestamped snapshot of the
+aligned feature vector used at issue time. Alpaca daily bars are cached and incrementally updated
+with split-adjusted prices to avoid downloading the full history on each persistent runner.
 
 ## Adaptive Trade Desk simulation
 
@@ -76,9 +111,8 @@ coverage so that adaptive performance can be judged against simple baselines.
 
 The dashboard's **Market input availability** table shows the latest UNG provider checks,
 EIA storage and CFTC positioning observations, plus the latest EIA Henry Hub spot value.
-Henry Hub is reference-only until its historical publication times are verified. Market
-depth and other unconfigured inputs are labeled as unavailable rather than treated as
-forecast features.
+Market depth and data providers without a configured, timestamped source remain labeled as
+unavailable rather than treated as forecast features.
 
 Alpaca supplies UNG daily SIP bars and one-minute extended-session bars. The scheduled
 collector fetches after the 15-minute delay and records the premarket midpoint (6:45 a.m.

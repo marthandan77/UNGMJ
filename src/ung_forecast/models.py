@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import math
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
@@ -19,7 +18,8 @@ class ModelForecast:
     predicted_low: float
     expected_close: float
     predicted_high: float
-    probability_up: float
+    probability_up: float | None
+    probability_status: str
     uncertainty: float
 
 
@@ -42,9 +42,15 @@ def fit_individual_forecast(
     feature_columns: list[str] | None = None, expert_name: str | None = None,
 ) -> ModelForecast:
     joined = features.join(targets).dropna(subset=["forward_low_return", "forward_return", "forward_high_return"])
-    if len(joined) < min_rows:
-        raise ValueError(f"{model_name}: need {min_rows} rows, have {len(joined)}")
     candidates = feature_columns if feature_columns is not None else list(features.columns)
+    # Data-source experts learn only from dates where their source really had
+    # values. Historical missingness must not be filled from future-era medians.
+    if expert_name and expert_name.startswith("hgb_expert_"):
+        group_columns = [column for column in candidates if column in features]
+        if group_columns:
+            joined = joined.loc[joined[group_columns].notna().any(axis=1)]
+    if len(joined) < min_rows:
+        raise ValueError(f"{expert_name or model_name}: need {min_rows} rows, have {len(joined)}")
     usable_columns = [
         column for column in candidates
         if column in features and int(joined[column].notna().sum()) >= min_rows
@@ -54,23 +60,18 @@ def fit_individual_forecast(
     x = joined[usable_columns]
     latest = features.iloc[[-1]][usable_columns]
     models = {}
-    close_residuals = None
     for key, target in (("low", "forward_low_return"), ("close", "forward_return"), ("high", "forward_high_return")):
         model = _model(model_name, 0.1 if key == "low" else 0.9 if key == "high" else None)
         model.fit(x, joined[target])
         models[key] = float(model.predict(latest)[0])
-        if key == "close":
-            close_residuals = joined[target].to_numpy(dtype=float) - model.predict(x)
     low = max(0.01, reference_close * (1 + models["low"]))
     close = max(0.01, reference_close * (1 + models["close"]))
     high = max(0.01, reference_close * (1 + models["high"]))
     low, high = min(low, high), max(low, high)
-    residual_scale = max(float(np.nanstd(close_residuals)) if close_residuals is not None else 0.0, 1e-6)
-    predicted_return = models["close"]
-    probability_up = 0.5 * (1.0 + math.erf(predicted_return / (residual_scale * math.sqrt(2.0))))
-    probability_up = float(np.clip(probability_up, 0.01, 0.99))
-    uncertainty = float(np.clip(residual_scale + (high - low) / max(close, 1e-6), 0.0, 1.0))
-    return ModelForecast(expert_name or model_name, horizon, target_session, low, close, high, probability_up, uncertainty)
+    uncertainty = float(np.clip((high - low) / max(close, 1e-6), 0.0, 1.0))
+    # Direction probability is assigned separately from matured, out-of-sample
+    # forecast outcomes. In-sample residuals do not provide calibrated confidence.
+    return ModelForecast(expert_name or model_name, horizon, target_session, low, close, high, 0.5, "WARMING_UP", uncertainty)
 
 
 def score_forecast(forecast: dict, actual_low: float, actual_close: float, actual_high: float) -> dict[str, float | bool]:

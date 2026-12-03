@@ -12,11 +12,15 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import hashlib
 from typing import Any
+from io import BytesIO
+from pathlib import Path
 
 import pandas as pd
-from io import BytesIO
 
 from .contracts import DataValidationError
+from .paths import storage_root
+
+HENRY_HUB_WORKBOOK_URL = "https://www.eia.gov/dnav/ng/hist_xls/RNGWHHDd.xls"
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +49,50 @@ def _download_json(url: str) -> dict[str, Any]:
         raise DataValidationError(f"context download failed: {exc}") from exc
 
 
+def fetch_eia_henry_hub_history() -> tuple[pd.Series, dict[str, Any]]:
+    """Fetch EIA Henry Hub spot history and provenance from its official workbook.
+
+    The workbook has no vintage timestamp per observation, so model features
+    are lagged one UNG session in ``features.build_features``.
+    """
+    request = urllib.request.Request(HENRY_HUB_WORKBOOK_URL, headers={"User-Agent": "UNG-Forecast/0.1"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read()
+        workbook = pd.ExcelFile(BytesIO(raw), engine="xlrd")
+        contents = pd.read_excel(workbook, sheet_name="Contents", header=None)
+        data = pd.read_excel(workbook, sheet_name="Data 1", header=None)
+        releases = contents[contents.astype(str).apply(
+            lambda row: row.str.contains("Release Date:", regex=False).any(), axis=1
+        )]
+        if releases.empty or data.shape[1] < 2 or str(data.iloc[2, 0]).strip().lower() != "date":
+            raise ValueError("unexpected Henry Hub workbook layout")
+        release_text = releases.iloc[0].dropna().astype(str).iloc[-1]
+        published_date = pd.to_datetime(release_text, errors="raise").date()
+        frame = pd.DataFrame({
+            "date": pd.to_datetime(data.iloc[3:, 0], errors="coerce"),
+            "spot": pd.to_numeric(data.iloc[3:, 1], errors="coerce"),
+        }).dropna().sort_values("date")
+        if frame.empty or frame["date"].duplicated().any():
+            raise ValueError("Henry Hub history is empty or duplicated")
+        frame = frame.loc[frame["date"].dt.date <= published_date]
+        series = frame.set_index("date")["spot"].astype(float).rename("henry_hub")
+        latest = series.iloc[-1]
+        if latest <= 0:
+            raise ValueError("latest Henry Hub spot price is not positive")
+    except Exception as exc:
+        raise DataValidationError(f"EIA Henry Hub history unavailable ({type(exc).__name__}).") from exc
+    meta = {
+        "source": "EIA Henry Hub spot workbook", "source_url": HENRY_HUB_WORKBOOK_URL,
+        "latest_observation": series.index[-1].date().isoformat(),
+        "latest_value": float(latest), "published_date": published_date.isoformat(),
+        "rows": len(series), "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "content_sha256": hashlib.sha256(raw).hexdigest(),
+        "availability_note": "Historical rows are revised and have no per-row publication timestamps; features are lagged one UNG session.",
+    }
+    return series, meta
+
+
 def fetch_eia_storage(api_key: str | None = None) -> pd.DataFrame:
     """Fetch EIA weekly Lower-48 working gas storage with release timestamps.
 
@@ -53,7 +101,9 @@ def fetch_eia_storage(api_key: str | None = None) -> pd.DataFrame:
     """
     key = api_key or os.getenv("EIA_API_KEY")
     if not key:
-        return fetch_eia_storage_xls()
+        result = add_storage_signals(fetch_eia_storage_xls())
+        result.attrs["source_url"] = "https://www.eia.gov/dnav/ng/xls/NG_STOR_WKLY_S1_W.xls"
+        return result
     params = [
         ("api_key", key), ("frequency", "weekly"), ("data[0]", "value"),
         ("facets[seriesId][]", "NW2_EPG0_SWO_R48_BCF"),
@@ -76,7 +126,9 @@ def fetch_eia_storage(api_key: str | None = None) -> pd.DataFrame:
         raise DataValidationError(f"EIA storage schema invalid: {exc}") from exc
     if len(frame) < 100 or (frame["storage_bcf"] <= 0).any():
         raise DataValidationError("EIA storage history is empty, short, or non-positive")
-    return frame[["storage_bcf", "available_at"]]
+    result = add_storage_signals(frame)
+    result.attrs["source_url"] = "https://api.eia.gov/v2/natural-gas/stor/wkly/data/"
+    return result
 
 
 def fetch_eia_storage_xls() -> pd.DataFrame:
@@ -107,7 +159,48 @@ def fetch_eia_storage_xls() -> pd.DataFrame:
         raise DataValidationError(f"EIA storage workbook invalid: {exc}") from exc
     if len(frame) < 100 or (frame["storage_bcf"] <= 0).any():
         raise DataValidationError("EIA storage workbook is empty, short, or non-positive")
-    return frame[["storage_bcf", "available_at"]]
+    result = add_storage_signals(frame)
+    result.attrs["source_url"] = url
+    return result
+
+
+def add_storage_signals(frame: pd.DataFrame) -> pd.DataFrame:
+    """Derive weekly storage change and seasonal deviations."""
+    result = frame.sort_index().copy()
+    storage = pd.to_numeric(result["storage_bcf"], errors="raise")
+    result["storage_change_bcf"] = storage.diff()
+    iso_week = pd.Index(result.index.isocalendar().week.astype(int), name="iso_week")
+    result["storage_vs_5y_bcf"] = storage - storage.groupby(iso_week).transform(
+        lambda values: values.shift(1).rolling(5, min_periods=3).mean()
+    )
+    result["storage_vs_year_ago_bcf"] = storage - storage.groupby(iso_week).transform(lambda values: values.shift(1))
+    return result[["storage_bcf", "storage_change_bcf", "storage_vs_5y_bcf", "storage_vs_year_ago_bcf", "available_at"]]
+
+
+def archive_storage_snapshot(frame: pd.DataFrame) -> Path:
+    """Keep a content-addressed EIA vintage in durable storage."""
+    folder = storage_root() / "raw" / "eia_storage"
+    folder.mkdir(parents=True, exist_ok=True)
+    content = frame.to_csv(index_label="observation_date", date_format="%Y-%m-%d").encode("utf-8")
+    digest = hashlib.sha256(content).hexdigest()
+    path = folder / f"storage-{digest}.csv"
+    if not path.exists():
+        path.write_bytes(content)
+    return path
+
+
+def archive_context_snapshot(frame: pd.DataFrame | pd.Series, name: str) -> Path:
+    """Store compact normalized context vintages by content hash."""
+    safe_name = "".join(char for char in name.lower() if char.isalnum() or char in "_-")
+    folder = storage_root() / "raw" / safe_name
+    folder.mkdir(parents=True, exist_ok=True)
+    normalized = frame.to_frame() if isinstance(frame, pd.Series) else frame
+    content = normalized.to_csv(index_label=normalized.index.name or "observation_date", date_format="%Y-%m-%d").encode("utf-8")
+    digest = hashlib.sha256(content).hexdigest()
+    path = folder / f"{safe_name}-{digest}.csv"
+    if not path.exists():
+        path.write_bytes(content)
+    return path
 
 
 def fetch_eia_henry_hub_spot() -> HenryHubSpotSnapshot:
